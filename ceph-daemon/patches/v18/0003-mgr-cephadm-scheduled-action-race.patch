@@ -1,0 +1,68 @@
+diff --git a/agent.py b/agent.py
+index 4b38f2cd4a7..ef16a6b55cb 100644
+--- a/agent.py
++++ b/agent.py
+@@ -1003,7 +1003,7 @@ class CephadmAgentHelpers:
+             try:
+                 daemon_spec = CephadmDaemonDeploySpec.from_daemon_description(agent)
+                 self.mgr._daemon_action(daemon_spec, action=action)
+-                self.mgr.cache.rm_scheduled_daemon_action(agent.hostname, agent.name())
++                self.mgr.cache.rm_scheduled_daemon_action(agent.hostname, agent.name(), action)
+             except Exception as e:
+                 self.mgr.log.debug(
+                     f'Agent on host {host} not ready to {action}: {e}')
+diff --git a/inventory.py b/inventory.py
+index 5ecb142cb6a..dec5eaeab13 100644
+--- a/inventory.py
++++ b/inventory.py
+@@ -1393,10 +1393,18 @@ class HostCache():
+             self.scheduled_daemon_actions[host] = {}
+         self.scheduled_daemon_actions[host][daemon_name] = action
+ 
+-    def rm_scheduled_daemon_action(self, host: str, daemon_name: str) -> bool:
++    def rm_scheduled_daemon_action(self, host: str, daemon_name: str,
++                                   action: Optional[str]) -> bool:
++        """
++        Remove the scheduled action of a daemon if it is still `action`, the
++        one the caller read before carrying it out. An action scheduled in the
++        meantime, for instance by `ceph orch daemon redeploy` while the serve
++        loop reconfigured the daemon, stays scheduled for the next iteration.
++        """
+         found = False
+         if host in self.scheduled_daemon_actions:
+-            if daemon_name in self.scheduled_daemon_actions[host]:
++            if daemon_name in self.scheduled_daemon_actions[host] \
++                    and self.scheduled_daemon_actions[host][daemon_name] == action:
+                 del self.scheduled_daemon_actions[host][daemon_name]
+                 found = True
+             if not self.scheduled_daemon_actions[host]:
+diff --git a/serve.py b/serve.py
+index b61cd7a192a..c2747970e07 100644
+--- a/serve.py
++++ b/serve.py
+@@ -1070,7 +1070,8 @@ class CephadmServe:
+                 dd.hostname, dd.name())
+             if last_deps is None:
+                 last_deps = []
+-            action = self.mgr.cache.get_scheduled_daemon_action(dd.hostname, dd.name())
++            scheduled = self.mgr.cache.get_scheduled_daemon_action(dd.hostname, dd.name())
++            action = scheduled
+             if not last_config:
+                 self.log.info('Reconfiguring %s (unknown last config time)...' % (
+                     dd.name()))
+@@ -1112,13 +1113,12 @@ class CephadmServe:
+                 self.log.info('Reconfiguring %s (extra config changed)...' % dd.name())
+                 action = 'reconfig'
+             if action:
+-                if self.mgr.cache.get_scheduled_daemon_action(dd.hostname, dd.name()) == 'redeploy' \
+-                        and action == 'reconfig':
++                if scheduled == 'redeploy' and action == 'reconfig':
+                     action = 'redeploy'
+                 try:
+                     daemon_spec = CephadmDaemonDeploySpec.from_daemon_description(dd)
+                     self.mgr._daemon_action(daemon_spec, action=action)
+-                    if self.mgr.cache.rm_scheduled_daemon_action(dd.hostname, dd.name()):
++                    if self.mgr.cache.rm_scheduled_daemon_action(dd.hostname, dd.name(), scheduled):
+                         self.mgr.cache.save_host(dd.hostname)
+                 except OrchestratorError as e:
+                     self.log.exception(e)
