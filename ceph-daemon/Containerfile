@@ -32,9 +32,11 @@ RUN groupmod -g 64045 ceph
 # 0003-mgr-cephadm-scheduled-action-race.patch is the exception in all
 # three series: OSISM's own fix, diffed against v20.2.5, v19.2.7 and
 # v18.2.8 respectively rather than taken from those branches.
-# 0003-mgr-cephadm-upgrade-rotate-keys-at-upgrade.patch comes from
-# cephadm-rotation-carry (v20.2.5): its cherry-pick of ceph/ceph#72755
-# (merged into tentacle, not yet released) diffed against v20.2.5.
+# 0003-mgr-cephadm-upgrade-rotate-keys-at-upgrade.patch and the
+# osd-keyring-caps-only 0001/0002 pair come from cephadm-rotation-carry
+# (v20.2.5), each diffed against its parent commit there: cherry-picks of
+# ceph/ceph#72755 and of 0462865065b from ceph/ceph#72033 (both merged into
+# tentacle, not yet released).
 # Whenever a branch moves, its series is stale until regenerated from its
 # new HEAD, one
 # `git diff <base tag>..HEAD -- <path> | sed 's|/<path-prefix>/|/|g'`
@@ -255,6 +257,43 @@ for daemon_type in ('crash', 'agent'):
 got = run('crash', 'redeploy', during_read='stop')
 assert got == (['redeploy'], 'stop'), got
 print('packaged mgr/cephadm: scheduled action race fix verified')
+PY
+fi
+# The caps-only backport compares the keys, not the keyring text: run the
+# packaged create_daemon_dirs() for an OSD whose keyring file has no caps,
+# with the same key plus caps (no label update) and with a new key (one).
+if [ -f "/patches-marker/$SERIES/0002-cephadm-main-osd-keyring-caps-only.patch" ]; then
+  python3 - <<'PY'
+import os, sys, tempfile, types, zipfile
+from unittest import mock
+
+ZIPAPP = '/usr/sbin/cephadm'
+z = zipfile.ZipFile(ZIPAPP)
+sys.path.insert(0, ZIPAPP)
+mod = types.ModuleType('cephadm_packaged')
+exec(compile(z.read('__main__.py'), 'cephadm', 'exec'), mod.__dict__)
+import cephadmlib.daemons.ceph as cephmod
+from cephadmlib.daemon_identity import DaemonIdentity
+
+FSID = '00000000-0000-0000-0000-0000000000aa'
+ident = DaemonIdentity(FSID, 'osd', '4')
+caps = ('\tcaps mgr = "allow profile osd"\n\tcaps mon = "allow profile osd"\n'
+        '\tcaps osd = "allow *"\n')
+for new_key, want in (('OLDKEY==', 0), ('NEWKEY==', 1)):
+    with tempfile.TemporaryDirectory() as d, \
+            mock.patch.object(cephmod.OSD, 'rotate_osd_lv_keyring') as rot:
+        ctx = mod.CephadmContext()
+        ctx.data_dir = os.path.join(d, 'lib')
+        ctx.log_dir = os.path.join(d, 'log')
+        ctx.fsid = FSID
+        ctx.config_json = None
+        os.makedirs(ident.data_dir(ctx.data_dir))
+        with open(os.path.join(ident.data_dir(ctx.data_dir), 'keyring'), 'w') as f:
+            f.write('[osd.4]\nkey = OLDKEY==\n')
+        mod.create_daemon_dirs(ctx, ident, os.getuid(), os.getgid(), None,
+                               '[osd.4]\n\tkey = %s\n%s' % (new_key, caps))
+        assert rot.call_count == want, (new_key, rot.call_count)
+print('packaged cephadm: OSD keyring caps-only skip verified')
 PY
 fi
 # The tentacle backport of ceph/ceph#72755 replaces upgrade.py's separate
