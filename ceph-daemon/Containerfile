@@ -32,6 +32,9 @@ RUN groupmod -g 64045 ceph
 # 0003-mgr-cephadm-scheduled-action-race.patch is the exception in all
 # three series: OSISM's own fix, diffed against v20.2.5, v19.2.7 and
 # v18.2.8 respectively rather than taken from those branches.
+# 0003-mgr-cephadm-upgrade-rotate-keys-at-upgrade.patch comes from
+# cephadm-rotation-carry (v20.2.5): its cherry-pick of ceph/ceph#72755
+# (merged into tentacle, not yet released) diffed against v20.2.5.
 # Whenever a branch moves, its series is stale until regenerated from its
 # new HEAD, one
 # `git diff <base tag>..HEAD -- <path> | sed 's|/<path-prefix>/|/|g'`
@@ -252,6 +255,43 @@ for daemon_type in ('crash', 'agent'):
 got = run('crash', 'redeploy', during_read='stop')
 assert got == (['redeploy'], 'stop'), got
 print('packaged mgr/cephadm: scheduled action race fix verified')
+PY
+fi
+# The tentacle backport of ceph/ceph#72755 replaces upgrade.py's separate
+# OSD/MDS key rotation pass. Run _upgrade_daemons() with a mock mgr whose
+# health names one of two OSDs in AUTH_INSECURE_SERVICE_KEY_TYPE: only that
+# one gets a new key, both are redeployed.
+if [ -f "/patches-marker/$SERIES/0003-mgr-cephadm-upgrade-rotate-keys-at-upgrade.patch" ]; then
+  python3 - <<'PY'
+import json, sys, types
+from unittest import mock
+
+stub = types.ModuleType('ceph_module')
+for name in ('BaseMgrModule', 'BaseMgrStandbyModule', 'BasePyOSDMap',
+             'BasePyOSDMapIncremental', 'BasePyCRUSH'):
+    setattr(stub, name, type(name, (), {'__init__': lambda self, *a, **k: None}))
+sys.modules['ceph_module'] = stub
+sys.path.insert(0, '/usr/share/ceph/mgr')
+import cephadm.upgrade as upgrade
+from orchestrator import DaemonDescription
+
+assert not hasattr(upgrade.CephadmUpgrade, 'handle_osd_mds_key_rotation')
+
+up = upgrade.CephadmUpgrade.__new__(upgrade.CephadmUpgrade)
+up.mgr = mock.MagicMock()
+up.mgr.get.return_value = {'json': json.dumps({'checks': {
+    'AUTH_INSECURE_SERVICE_KEY_TYPE': {'detail': [
+        {'message': 'entity osd.0 using insecure key type: aes'}]}}})}
+up.mgr.wait_async.return_value = (['{"repo_digests": ["d"]}'], '', 0)
+up.upgrade_state = mock.MagicMock(remaining_count=None)
+up._rotate_mgr_mon_auth_keys = mock.MagicMock()
+osds = [(DaemonDescription('osd', i, 'h'), False) for i in ('0', '1')]
+up._upgrade_daemons(osds, 'img', ['d'])
+rotated = [c.args[0].name() for c in up.mgr.key_rotate.call_args_list]
+redeployed = [c.args[0].name() for c in up.mgr._daemon_action.call_args_list]
+assert rotated == ['osd.0'], rotated
+assert redeployed == ['osd.0', 'osd.1'], redeployed
+print('packaged mgr/cephadm: OSD/MDS keys rotated at upgrade time verified')
 PY
 fi
 rm -rf /patches-marker
