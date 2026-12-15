@@ -30,8 +30,13 @@ RUN groupmod -g 64045 ceph
 # cephadm-discovery-carry-squid (v19.2.6), v18 from
 # cephadm-discovery-carry-reef (v18.2.8).
 # 0003-mgr-cephadm-scheduled-action-race.patch is the exception in all
-# three series: OSISM's own fix, diffed against v20.2.5, v19.2.7 and
-# v18.2.8 respectively rather than taken from those branches.
+# three series: OSISM's own fix rather than taken from those branches. v19
+# and v18 diff it against v19.2.7 and v18.2.8. v20 takes it from
+# cephadm-redeploy-race-okts, where it sits on the cherry-picks of
+# ceph/ceph#72033's ok-to-stop commits (8b94c096c6f, ed768b73734; merged
+# into tentacle, not yet released), diffed against them;
+# 0003-mgr-cephadm-osd-ok-to-stop-before-redeploy.patch is those two
+# diffed against v20.2.5.
 # 0003-mgr-cephadm-upgrade-rotate-keys-at-upgrade.patch and the
 # osd-keyring-caps-only 0001/0002 pair come from cephadm-rotation-carry
 # (v20.2.5), each diffed against its parent commit there: cherry-picks of
@@ -182,6 +187,64 @@ fi
 if [ -f "/patches-marker/$SERIES/0003-mgr-cephadm-osd-create-errors.patch" ]; then
   grep -q 'raise failed\[0\]' /usr/share/ceph/mgr/cephadm/services/osd.py
   python3 -c "import py_compile; py_compile.compile('/usr/share/ceph/mgr/cephadm/services/osd.py', doraise=True)"
+fi
+# The ok-to-stop backport (ceph/ceph#72033) makes the serve loop ask
+# `osd ok-to-stop` before a reconfig or redeploy of an OSD it decided on by
+# itself (a monmap change, new extra config). Run the packaged
+# _check_daemons() for an OSD whose extra config changed: refused, nothing
+# runs; allowed, the reconfig runs; a user-scheduled redeploy runs anyway.
+if [ -f "/patches-marker/$SERIES/0003-mgr-cephadm-osd-ok-to-stop-before-redeploy.patch" ]; then
+  python3 - <<'PY'
+import sys, types
+from unittest import mock
+
+stub = types.ModuleType('ceph_module')
+for name in ('BaseMgrModule', 'BaseMgrStandbyModule', 'BasePyOSDMap',
+             'BasePyOSDMapIncremental', 'BasePyCRUSH'):
+    setattr(stub, name, type(name, (), {'__init__': lambda self, *a, **k: None}))
+sys.modules['ceph_module'] = stub
+sys.path.insert(0, '/usr/share/ceph/mgr')
+import cephadm.serve
+from cephadm.inventory import HostCache
+from cephadm.serve import CephadmServe
+from ceph.deployment.service_spec import ServiceSpec
+from orchestrator import DaemonDescription
+
+
+def run(ok_to_stop_retval, scheduled=None):
+    dd = DaemonDescription('osd', '4', 'h')
+    cache = HostCache.__new__(HostCache)
+    cache.daemons = {'h': {dd.name(): dd}}
+    cache.scheduled_daemon_actions = {}
+    cache.get_daemon_last_config_deps = lambda host, name: ([], 'now')
+    if scheduled:
+        cache.schedule_daemon_action('h', dd.name(), scheduled)
+    caller = mock.MagicMock()
+    mgr = caller.mgr
+    mgr.cache = cache
+    mgr.spec_store.active_specs = {dd.service_name(): ServiceSpec('osd', service_id='x')}
+    mgr.spec_store.spec_deleted = {}
+    mgr.offline_hosts = set()
+    mgr.last_monmap = None
+    mgr._calc_daemon_deps.return_value = []
+    mgr.extra_ceph_conf_is_newer.return_value = True
+    carried_out = []
+    mgr._daemon_action.side_effect = lambda spec, action: carried_out.append(action)
+    with mock.patch.object(cephadm.serve, 'service_registry') as reg:
+        svc = reg.get_service.return_value
+        svc.ok_to_stop.return_value = mock.MagicMock(retval=ok_to_stop_retval, stderr='busy')
+        CephadmServe._check_daemons(caller)
+    return carried_out, svc.ok_to_stop.call_args_list
+
+
+got, asked = run(1)
+assert got == [] and [c.args[0] for c in asked] == [['4']], (got, asked)
+got, asked = run(0)
+assert got == ['reconfig'], got
+got, asked = run(1, scheduled='redeploy')
+assert got == ['redeploy'] and not asked, (got, asked)
+print('packaged mgr/cephadm: ok-to-stop before automatic OSD reconfig verified')
+PY
 fi
 # The scheduled action race fix touches inventory.py, serve.py and agent.py.
 # Import all three as the mgr would (ceph_module, the mgr's C++ binding, is
