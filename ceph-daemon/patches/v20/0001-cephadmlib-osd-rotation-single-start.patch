@@ -1,0 +1,23 @@
+diff --git a/cephadmlib/daemons/ceph.py b/cephadmlib/daemons/ceph.py
+index a756d185fcb..cdeca8819f8 100644
+--- a/cephadmlib/daemons/ceph.py
++++ b/cephadmlib/daemons/ceph.py
+@@ -286,7 +286,7 @@ class OSD(Ceph):
+         return self._osd_fsid
+ 
+     def rotate_osd_lv_keyring(
+-        self, ctx: CephadmContext, keyring_path: str
++        self, ctx: CephadmContext, keyring_path: str, start: bool = True
+     ) -> None:
+         keyring_content = read_file([keyring_path])
+         if not keyring_content or keyring_content == 'Unknown':
+@@ -518,6 +518,9 @@ echo "$DM_CRYPT_KEY" | cryptsetup luksOpen $LV_PATH $DEV_NAME
+                     f'Err:{err}'
+                 )
+ 
++        if not start:
++            # the caller starts the unit
++            return
+         call(
+             ctx,
+             ['systemctl', 'reset-failed', self.identity.unit_name],

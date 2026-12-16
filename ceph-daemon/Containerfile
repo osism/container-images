@@ -37,11 +37,13 @@ RUN groupmod -g 64045 ceph
 # into tentacle, not yet released), diffed against them;
 # 0003-mgr-cephadm-osd-ok-to-stop-before-redeploy.patch is those two
 # diffed against v20.2.5.
-# 0003-mgr-cephadm-upgrade-rotate-keys-at-upgrade.patch and the
-# osd-keyring-caps-only 0001/0002 pair come from cephadm-rotation-carry
-# (v20.2.5), each diffed against its parent commit there: cherry-picks of
-# ceph/ceph#72755 and of 0462865065b from ceph/ceph#72033 (both merged into
-# tentacle, not yet released).
+# 0003-mgr-cephadm-upgrade-rotate-keys-at-upgrade.patch, the
+# osd-keyring-caps-only and the osd-rotation-single-start 0001/0002 pairs
+# come from cephadm-rotation-carry (v20.2.5), each diffed against its parent
+# commit there: cherry-picks of ceph/ceph#72755 and of 0462865065b from
+# ceph/ceph#72033 (both merged into tentacle, not yet released), then
+# OSISM's own fix on top (https://tracker.ceph.com/issues/84544). Name order
+# applies them in that order.
 # Whenever a branch moves, its series is stale until regenerated from its
 # new HEAD, one
 # `git diff <base tag>..HEAD -- <path> | sed 's|/<path-prefix>/|/|g'`
@@ -357,6 +359,65 @@ for new_key, want in (('OLDKEY==', 0), ('NEWKEY==', 1)):
                                '[osd.4]\n\tkey = %s\n%s' % (new_key, caps))
         assert rot.call_count == want, (new_key, rot.call_count)
 print('packaged cephadm: OSD keyring caps-only skip verified')
+PY
+fi
+# The OSD keyring rotation fix touches cephadm.py and cephadmlib's OSD form.
+# Run the packaged deploy_daemon() for each deployment type and check who is
+# to start the OSD after a rotation (the rotation itself only for a reconfig,
+# which runs no deploy_daemon_units()), then run rotate_osd_lv_keyring() with
+# its calls stubbed and count the systemctl starts.
+if [ -f "/patches-marker/$SERIES/0002-cephadm-main-osd-rotation-single-start.patch" ]; then
+  python3 - <<'PY'
+import os, sys, tempfile, types, zipfile
+from unittest import mock
+
+ZIPAPP = '/usr/sbin/cephadm'
+z = zipfile.ZipFile(ZIPAPP)
+sys.path.insert(0, ZIPAPP)
+mod = types.ModuleType('cephadm_packaged')
+exec(compile(z.read('__main__.py'), 'cephadm', 'exec'), mod.__dict__)
+import cephadmlib.daemons.ceph as cephmod
+from cephadmlib.daemon_identity import DaemonIdentity
+from cephadmlib.deploy import DeploymentType
+
+FSID = '00000000-0000-0000-0000-0000000000aa'
+ident = DaemonIdentity(FSID, 'osd', '4')
+
+for dtype, want in ((DeploymentType.RECONFIG, True),
+                    (DeploymentType.REDEPLOY, False),
+                    (DeploymentType.DEFAULT, False)):
+    with tempfile.TemporaryDirectory() as d:
+        ctx = mod.CephadmContext()
+        ctx.data_dir = d
+        os.makedirs(ident.data_dir(d))
+        with mock.patch.object(mod, 'create_daemon_dirs') as cdd, \
+                mock.patch.object(mod, 'deploy_daemon_units'), \
+                mock.patch.object(mod, 'update_firewalld'):
+            mod.deploy_daemon(ctx, ident, mock.MagicMock(), 0, 0,
+                              'conf', 'keyring', deployment_type=dtype)
+        got = cdd.call_args.kwargs.get('start_osd_after_key_rotation')
+        assert got is want, (dtype, got)
+
+lvm_list = ('{"4": [{"type": "block", "lv_path": "/dev/vg/osd-block-4",'
+            ' "tags": {"ceph.encrypted": "0"}}]}')
+for start in (True, False):
+    with tempfile.NamedTemporaryFile('w') as kr, \
+            mock.patch.object(cephmod, 'call') as call:
+        kr.write('[osd.4]\nkey = NEWKEY==\n')
+        kr.flush()
+        call.side_effect = lambda ctx, cmd, **kw: (
+            (lvm_list, '', 0) if 'lvm' in cmd and 'list' in cmd else ('', '', 0))
+        ctx = mod.CephadmContext()
+        ctx.fsid = FSID
+        ctx.image = 'img'
+        ctx.data_dir = '/var/lib/ceph'
+        ctx.container_engine = mock.MagicMock(path='/usr/bin/podman')
+        cephmod.OSD(ctx, ident, osd_fsid='x').rotate_osd_lv_keyring(
+            ctx, kr.name, start=start)
+        starts = [c.args[1] for c in call.call_args_list
+                  if c.args[1][:2] == ['systemctl', 'start']]
+        assert len(starts) == (1 if start else 0), (start, starts)
+print('packaged cephadm: OSD keyring rotation starts the unit once verified')
 PY
 fi
 # The tentacle backport of ceph/ceph#72755 replaces upgrade.py's separate
