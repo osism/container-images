@@ -1,0 +1,44 @@
+diff --git a/cephadm.py b/cephadm.py
+index d4e029e83c4..e8e51207f05 100755
+--- a/cephadm.py
++++ b/cephadm.py
+@@ -608,6 +608,7 @@ def create_daemon_dirs(
+     gid: int,
+     config: Optional[str] = None,
+     keyring: Optional[str] = None,
++    start_osd_after_key_rotation: bool = True,
+ ) -> None:
+     # unpack fsid and daemon_type from ident because they're used very frequently
+     fsid, daemon_type = ident.fsid, ident.daemon_type
+@@ -657,7 +658,9 @@ def create_daemon_dirs(
+         if update_bluestore_label_osd_keyring:
+             osd_daemon_form = OSD.create(ctx, ident)
+             # osd_daemon_form = OSD.init(ctx, ctx.fsid, ident.daemon_id)
+-            osd_daemon_form.rotate_osd_lv_keyring(ctx, keyring_path)
++            osd_daemon_form.rotate_osd_lv_keyring(
++                ctx, keyring_path, start=start_osd_after_key_rotation
++            )
+ 
+     if daemon_type in Monitoring.components.keys():
+         config_json = fetch_configs(ctx)
+@@ -975,7 +978,19 @@ def deploy_daemon(
+             f.write(config)
+     else:
+         # dirs, conf, keyring
+-        create_daemon_dirs(ctx, ident, uid, gid, config, keyring)
++        # A (re)deploy stops and starts the unit in deploy_daemon_units; only
++        # a reconfig needs the OSD started again after a keyring rotation.
++        create_daemon_dirs(
++            ctx,
++            ident,
++            uid,
++            gid,
++            config,
++            keyring,
++            start_osd_after_key_rotation=(
++                deployment_type == DeploymentType.RECONFIG
++            ),
++        )
+ 
+     # only write out unit files and start daemon
+     # with systemd if this is not a reconfig
