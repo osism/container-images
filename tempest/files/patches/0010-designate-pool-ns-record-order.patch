@@ -1,0 +1,60 @@
+Subject: [PATCH] designate: ignore NS record order in test_show_pool
+
+PoolAdminTest.test_show_pool creates a pool with two NS records and
+compares the create response with the show response after sorting both
+by priority. rand_ns_records() draws the priorities at random and can
+pick the same one twice. The sort then keeps each response's own order.
+The show response is ordered by created_at and then by the random record
+UUID, so records created within the same second can come back swapped:
+
+    testtools.matchers._impl.MismatchError: !=:
+    reference = [{'hostname': 'ns0.rand-847013867.test.', 'priority': 737},
+     {'hostname': 'ns1.rand-847013867.test.', 'priority': 737}]
+    actual    = [{'hostname': 'ns1.rand-847013867.test.', 'priority': 737},
+     {'hostname': 'ns0.rand-847013867.test.', 'priority': 737}]
+
+Compare with assertCountEqual, which ignores order but still catches
+missing, duplicate or changed records.
+
+Unmodified copy of the upstream change
+https://review.opendev.org/c/openstack/designate-tempest-plugin/+/1012844
+by Omer Schwartz, for https://bugs.launchpad.net/designate/+bug/2172329.
+
+Self-expiring: applied by the tempest image build with `patch --forward
+--dry-run` gating. When the designate-tempest-plugin pin moves to a
+release with the fix, the patch will no longer apply, the build will
+fail, and this file must be deleted.
+
+--- a/designate_tempest_plugin/tests/api/v2/test_pool.py
++++ b/designate_tempest_plugin/tests/api/v2/test_pool.py
+@@ -12,8 +12,6 @@
+ #    License for the specific language governing permissions and limitations
+ #    under the License.
+ 
+-from operator import itemgetter
+-
+ import testtools
+ from oslo_log import log as logging
+ from tempest import config
+@@ -30,11 +28,6 @@
+ class BasePoolTest(base.BaseDnsV2Test):
+     excluded_keys = ['created_at', 'updated_at', 'links', 'ns_records']
+ 
+-    def _assertExpectedNSRecords(self, expected, actual, expected_key):
+-        sort_expected = sorted(expected, key=itemgetter(expected_key))
+-        sort_actual = sorted(actual, key=itemgetter(expected_key))
+-        self.assertEqual(sort_expected, sort_actual)
+-
+ 
+ class PoolAdminTest(BasePoolTest):
+     credentials = ["admin", "primary", "project_member",
+@@ -100,8 +93,7 @@
+ 
+         LOG.info('Ensure the fetched response matches the created pool')
+         self.assertExpected(pool, body, self.excluded_keys)
+-        self._assertExpectedNSRecords(pool["ns_records"], body["ns_records"],
+-                                expected_key="priority")
++        self.assertCountEqual(pool["ns_records"], body["ns_records"])
+ 
+         # TODO(johnsom) Test reader roles once this bug is fixed.
+         #               https://bugs.launchpad.net/tempest/+bug/1964509
