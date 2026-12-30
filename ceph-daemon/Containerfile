@@ -31,7 +31,7 @@ RUN groupmod -g 64045 ceph
 # cephadm-discovery-carry-reef (v18.2.8).
 # 0003-mgr-cephadm-scheduled-action-race.patch is the exception in all
 # three series: OSISM's own fix rather than taken from those branches. v19
-# and v18 diff it against v19.2.7 and v18.2.8. v20 takes it from
+# and v18 diff it against v19.2.9 and v18.2.8. v20 takes it from
 # cephadm-redeploy-race-okts, where it sits on the cherry-picks of
 # ceph/ceph#72033's ok-to-stop commits (8b94c096c6f, ed768b73734; merged
 # into tentacle, not yet released), diffed against them;
