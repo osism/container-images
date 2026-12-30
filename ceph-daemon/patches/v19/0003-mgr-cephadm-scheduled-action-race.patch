@@ -37,32 +37,25 @@ index c4a902d14d9..8fbabc927cd 100644
                  found = True
              if not self.scheduled_daemon_actions[host]:
 diff --git a/serve.py b/serve.py
-index c8cdd097ea8..cd544350de4 100644
+index 6ff6e2efc56..7b679871195 100644
 --- a/serve.py
 +++ b/serve.py
-@@ -1095,7 +1095,8 @@ class CephadmServe:
-                 dd.hostname, dd.name())
-             if last_deps is None:
-                 last_deps = []
--            action = self.mgr.cache.get_scheduled_daemon_action(dd.hostname, dd.name())
-+            scheduled = self.mgr.cache.get_scheduled_daemon_action(dd.hostname, dd.name())
-+            action = scheduled
-             if not last_config:
-                 self.log.info('Reconfiguring %s (unknown last config time)...' % (
-                     dd.name()))
-@@ -1140,13 +1141,12 @@ class CephadmServe:
+@@ -1141,8 +1141,7 @@ class CephadmServe:
                  self.log.info('Reconfiguring %s (extra config changed)...' % dd.name())
                  action = 'reconfig'
              if action:
 -                if self.mgr.cache.get_scheduled_daemon_action(dd.hostname, dd.name()) == 'redeploy' \
 -                        and action == 'reconfig':
-+                if scheduled == 'redeploy' and action == 'reconfig':
++                if scheduled_action == 'redeploy' and action == 'reconfig':
                      action = 'redeploy'
+                 # For OSD redeploy/reconfig that was NOT explicitly scheduled by
+                 # the user (i.e. scheduled_action was None), check ok-to-stop
+@@ -1168,7 +1167,7 @@ class CephadmServe:
                  try:
                      daemon_spec = CephadmDaemonDeploySpec.from_daemon_description(dd)
                      self.mgr._daemon_action(daemon_spec, action=action)
 -                    if self.mgr.cache.rm_scheduled_daemon_action(dd.hostname, dd.name()):
-+                    if self.mgr.cache.rm_scheduled_daemon_action(dd.hostname, dd.name(), scheduled):
++                    if self.mgr.cache.rm_scheduled_daemon_action(dd.hostname, dd.name(), scheduled_action):
                          self.mgr.cache.save_host(dd.hostname)
                  except OrchestratorError as e:
                      self.log.exception(e)
